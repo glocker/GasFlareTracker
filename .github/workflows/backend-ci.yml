@@ -5,12 +5,14 @@ on:
     paths:
       - "app/**"
       - "tests/**"
+      - "docs/production-deploy-runbook.md"
       - "pyproject.toml"
       - ".github/workflows/backend-ci.yml"
   pull_request:
     paths:
       - "app/**"
       - "tests/**"
+      - "docs/production-deploy-runbook.md"
       - "pyproject.toml"
       - ".github/workflows/backend-ci.yml"
 
@@ -37,6 +39,7 @@ jobs:
           python -m pytest
           tests/test_night_date.py
           tests/test_event_detector.py
+          tests/test_firms_fetch.py
           tests/test_eia_facilities.py
           tests/test_known_coordinates.py
           tests/test_match_detections.py

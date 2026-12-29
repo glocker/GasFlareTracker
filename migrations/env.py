@@ -3,7 +3,9 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import create_engine
 
-from app.config import DATABASE_URL
+from app.config import database_url
+
+DATABASE_URL = database_url()
 
 config = context.config
 if config.config_file_name is not None:

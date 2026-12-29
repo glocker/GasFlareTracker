@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import logging
 import time
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -9,7 +10,6 @@ import httpx
 from psycopg import errors as pg_errors
 
 from app.config import FIRMS_MAP_KEY
-from app.db import pool
 from app.etl.night_date import night_date, parse_acq_time
 
 # The Area API caps a single request at 5 days (verified against the live
@@ -25,6 +25,14 @@ CSV_HEADER = "latitude,longitude"  # real header always starts with this; an
 # without needing to track a rolling counter.
 REQUEST_DELAY_S = 0.35
 MAX_ATTEMPTS = 3
+
+
+def _exclude_firms_request(record: logging.LogRecord) -> bool:
+    # HTTPX logs the entire request URL at INFO, even for successful requests.
+    return "firms.modaps.eosdis.nasa.gov/api/area/" not in record.getMessage()
+
+
+logging.getLogger("httpx").addFilter(_exclude_firms_request)
 
 
 def _json_default(value):
@@ -81,16 +89,20 @@ def _fetch_csv(source: str, bbox: str, start: date, span: int, client: httpx.Cli
     url = AREA_URL.format(
         key=FIRMS_MAP_KEY, source=source, bbox=bbox, day_range=span, date=start.isoformat()
     )
-    last_error: Exception | None = None
+    failure = "unknown error"
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             resp = client.get(url, timeout=30)
             resp.raise_for_status()
             return resp.text
         except httpx.HTTPError as exc:
-            last_error = exc
-            time.sleep(2**attempt)
-    raise RuntimeError(f"FIRMS request failed after {MAX_ATTEMPTS} attempts: {last_error}")
+            # The request URL contains the MAP_KEY, including in HTTPX exceptions.
+            failure = type(exc).__name__
+            if isinstance(exc, httpx.HTTPStatusError):
+                failure += f" (HTTP {exc.response.status_code})"
+            if attempt < MAX_ATTEMPTS:
+                time.sleep(2**attempt)
+    raise RuntimeError(f"FIRMS request failed after {MAX_ATTEMPTS} attempts: {failure}")
 
 
 def _parse_rows(csv_text: str, source: str) -> list[dict]:
@@ -98,7 +110,7 @@ def _parse_rows(csv_text: str, source: str) -> list[dict]:
         # FIRMS returns plain-text errors (bad key, throttling) with 200
         # status code instead of an HTTP error code. This is the only reliable
         # way to detect it.
-        raise ValueError(csv_text.strip()[:500] or "empty response")
+        raise ValueError("Unexpected FIRMS response: missing CSV header")
 
     rows = []
     for r in csv.DictReader(io.StringIO(csv_text)):
@@ -171,8 +183,12 @@ def _ensure_complete(stats: dict) -> None:
 
 
 def run(p_from: date, p_to: date, sources: list[str] | None = None) -> dict:
-    sources = sources or DEFAULT_SOURCES
+    if sources is None:
+        sources = DEFAULT_SOURCES
     _validate_request(p_from, p_to, sources)
+
+    from app.db import pool
+
     stats = {"windows": 0, "rows": 0, "errors": 0, "skipped": 0}
 
     with pool.connection() as conn:
@@ -202,7 +218,7 @@ def run(p_from: date, p_to: date, sources: list[str] | None = None) -> dict:
                         error = None
                     except Exception as exc:  # noqa: BLE001 - logged into fetch_log, not raised
                         rows = []
-                        error = str(exc)
+                        error = str(exc).replace(FIRMS_MAP_KEY, "[REDACTED]")
 
                     with pool.connection() as conn:
                         log_row = conn.execute(
@@ -236,7 +252,7 @@ def run(p_from: date, p_to: date, sources: list[str] | None = None) -> dict:
                                 # rollback also discards the fetch_log insert above (same
                                 # transaction) - relog the window as failed from scratch
                                 conn.rollback()
-                                error = str(exc)
+                                error = str(exc).replace(FIRMS_MAP_KEY, "[REDACTED]")
                                 conn.execute(
                                     """
                                     INSERT INTO fetch_log
@@ -278,6 +294,8 @@ def run(p_from: date, p_to: date, sources: list[str] | None = None) -> dict:
 
 if __name__ == "__main__":
     import sys
+
+    from app.db import pool
 
     p_from = date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1 else date(2020, 1, 1)
     p_to = date.fromisoformat(sys.argv[2]) if len(sys.argv) > 2 else date(2022, 1, 1)
