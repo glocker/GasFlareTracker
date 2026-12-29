@@ -23,16 +23,16 @@ DEFAULT_PARAMS = {
 }
 
 
-def run(name: str = "v0.1-baseline-min-coverage") -> int:
+def run(name: str = "v0.1-baseline-min-coverage", code_sha: str | None = None) -> int:
     # Caller owns pool lifecycle (see app/cli.py) - assumed already open here.
     with pool.connection() as conn:
         row = conn.execute(
             """
-            INSERT INTO detector_version (name, params)
-            VALUES (%s, %s)
+            INSERT INTO detector_version (name, params, code_sha)
+            VALUES (%s, %s, %s)
             RETURNING id
             """,
-            (name, Json(DEFAULT_PARAMS)),
+            (name, Json(DEFAULT_PARAMS), code_sha),
         ).fetchone()
         if row is None:
             raise RuntimeError("detector_version insert did not return an id")

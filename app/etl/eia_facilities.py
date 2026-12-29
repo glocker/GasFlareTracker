@@ -11,8 +11,7 @@ from app.etl.known_coordinates import lookup as lookup_known_coordinates
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 # Nominatim's usage policy requires a real identifying User-Agent and caps
 # requests at 1/second - https://operations.osmfoundation.org/policies/nominatim/
-# Replace the contact before running this for real.
-USER_AGENT = "GasFlareTracker/0.1 (contact: replace-with-real-email)"
+USER_AGENT = "GasFlareTracker/0.1"
 EVENT_YEAR = 2020
 
 
@@ -89,7 +88,7 @@ def _geocode(city: str, state: str, client: httpx.Client) -> Geocoded | None:
     return Geocoded(lon=float(results[0]["lon"]), lat=float(results[0]["lat"]))
 
 
-def load(xlsx_path: str) -> int:
+def load(xlsx_path: str) -> dict[str, int]:
     # EIA's Refinery Capacity Report has no coordinates - only
     # CORPORATION/COMPANY_NAME/STATE_NAME/SITE (city). Facilities are
     # geocoded to city center via Nominatim as a v0.1 approximation. City
@@ -101,7 +100,11 @@ def load(xlsx_path: str) -> int:
     facilities = df[["CORPORATION", "COMPANY_NAME", "STATE_NAME", "SITE"]].drop_duplicates()
 
     cache: dict[tuple[str, str], Geocoded | None] = {}
+    if facilities.empty:
+        raise ValueError("Empty EIA facility registry")
     inserted = 0
+    existing_count = 0
+    skipped = 0
 
     # Caller owns pool lifecycle (see app/cli.py) - assumed already open here.
     with httpx.Client(timeout=10) as client, _db_pool().connection() as conn:
@@ -115,6 +118,7 @@ def load(xlsx_path: str) -> int:
                 (external_id,),
             ).fetchone()
             if existing:
+                existing_count += 1
                 ref_id, facility_id = existing
                 _update_registry_provenance(
                     conn, ref_id, facility_id, registry_year, registry_note
@@ -137,6 +141,7 @@ def load(xlsx_path: str) -> int:
                 geocoded = cache[key]
                 if geocoded is None:
                     place = f"{row.COMPANY_NAME} / {row.SITE}, {row.STATE_NAME}"
+                    skipped += 1
                     print(f"skipped (geocoding failed): {place}")
                     continue
 
@@ -177,7 +182,16 @@ def load(xlsx_path: str) -> int:
             )
             inserted += 1
 
-    return inserted
+    # Keep successful inserts so retries only geocode unresolved facilities.
+    stats = {
+        "total_facilities": len(facilities),
+        "inserted_facilities": inserted,
+        "existing_facilities": existing_count,
+        "skipped_facilities": skipped,
+    }
+    if skipped:
+        raise RuntimeError(f"Incomplete EIA registry: {stats}")
+    return stats
 
 
 if __name__ == "__main__":
@@ -185,6 +199,6 @@ if __name__ == "__main__":
     pool = _db_pool()
     pool.open()
     try:
-        print(f"inserted {load(path)} facilities")
+        print(load(path))
     finally:
         pool.close()

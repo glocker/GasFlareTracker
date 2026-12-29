@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 from datetime import date
 
 from app.db import pool
@@ -43,6 +44,8 @@ def _command_context(args: argparse.Namespace) -> dict:
         "detector_id",
         "cluster_distance_m",
         "limit",
+        "name",
+        "code_sha",
     ):
         if hasattr(args, name):
             fields[name] = getattr(args, name)
@@ -59,11 +62,25 @@ def main() -> None:
     build_regions = sub.add_parser("build-fetch-regions", help="Cluster facilities into regions")
     build_regions.add_argument("--clusters", type=int, default=15)
 
-    sub.add_parser("bootstrap-detector", help="Insert the initial detector_version row")
+    bootstrap_detector = sub.add_parser(
+        "bootstrap-detector", help="Insert a detector_version row and print its id"
+    )
+    bootstrap_detector.add_argument("--name", default="v0.1-baseline-min-coverage")
+    bootstrap_detector.add_argument(
+        "--code-sha",
+        default=os.environ.get("RENDER_GIT_COMMIT"),
+        help="Commit SHA used for detector provenance (defaults to RENDER_GIT_COMMIT)",
+    )
 
     fetch_firms = sub.add_parser("fetch-firms", help="Download FIRMS detections into `detection`")
     fetch_firms.add_argument("--from", dest="date_from", required=True, type=date.fromisoformat)
-    fetch_firms.add_argument("--to", dest="date_to", required=True, type=date.fromisoformat)
+    fetch_firms.add_argument(
+        "--to",
+        dest="date_to",
+        required=True,
+        type=date.fromisoformat,
+        help="Exclusive upper date bound",
+    )
     fetch_firms.add_argument("--sources", nargs="+", default=None)
 
     match_detections = sub.add_parser(
@@ -72,7 +89,13 @@ def main() -> None:
     match_detections.add_argument(
         "--from", dest="date_from", required=True, type=date.fromisoformat
     )
-    match_detections.add_argument("--to", dest="date_to", required=True, type=date.fromisoformat)
+    match_detections.add_argument(
+        "--to",
+        dest="date_to",
+        required=True,
+        type=date.fromisoformat,
+        help="Exclusive upper date bound",
+    )
     match_detections.add_argument(
         "--force-rematch",
         action="store_true",
@@ -83,7 +106,13 @@ def main() -> None:
         "rebuild-facility-nights", help="Rebuild nightly facility rollups from matched detections"
     )
     rebuild_nights.add_argument("--from", dest="date_from", required=True, type=date.fromisoformat)
-    rebuild_nights.add_argument("--to", dest="date_to", required=True, type=date.fromisoformat)
+    rebuild_nights.add_argument(
+        "--to",
+        dest="date_to",
+        required=True,
+        type=date.fromisoformat,
+        help="Exclusive upper date bound",
+    )
 
     coordinate_qa_parser = sub.add_parser(
         "coordinate-qa",
@@ -93,7 +122,11 @@ def main() -> None:
         "--from", dest="date_from", required=True, type=date.fromisoformat
     )
     coordinate_qa_parser.add_argument(
-        "--to", dest="date_to", required=True, type=date.fromisoformat
+        "--to",
+        dest="date_to",
+        required=True,
+        type=date.fromisoformat,
+        help="Exclusive upper date bound",
     )
     coordinate_qa_parser.add_argument("--cluster-distance-m", type=int, default=3000)
     coordinate_qa_parser.add_argument("--limit", type=int, default=50)
@@ -110,7 +143,13 @@ def main() -> None:
         "detect-events", help="Compare facility_night to baseline, write flare_event rows"
     )
     detect_events.add_argument("--from", dest="date_from", required=True, type=date.fromisoformat)
-    detect_events.add_argument("--to", dest="date_to", required=True, type=date.fromisoformat)
+    detect_events.add_argument(
+        "--to",
+        dest="date_to",
+        required=True,
+        type=date.fromisoformat,
+        help="Exclusive upper date bound",
+    )
     detect_events.add_argument("--detector-id", type=int, default=None)
 
     args = parser.parse_args()
@@ -125,13 +164,13 @@ def main() -> None:
         pool.open()
         pool_opened = True
         if args.command == "load-facilities":
-            inserted = eia_facilities.load(args.xlsx_path)
-            log_event("success", args.command, **context, inserted_facilities=inserted)
+            stats = eia_facilities.load(args.xlsx_path)
+            log_event("success", args.command, **context, **stats)
         elif args.command == "build-fetch-regions":
             inserted = fetch_regions.run(args.clusters)
             log_event("success", args.command, **context, inserted_fetch_regions=inserted)
         elif args.command == "bootstrap-detector":
-            detector_id = detector_bootstrap.run()
+            detector_id = detector_bootstrap.run(args.name, args.code_sha)
             log_event("success", args.command, **context, detector_id=detector_id)
         elif args.command == "fetch-firms":
             stats = firms_fetch.run(args.date_from, args.date_to, args.sources)
@@ -143,6 +182,8 @@ def main() -> None:
                     (args.date_from, args.date_to, args.force_rematch),
                 ).fetchone()
                 conn.commit()
+            if row is None:
+                raise RuntimeError("match_detections did not return a row count")
             matched_rows = row[0]
             log_event("success", args.command, **context, matched_rows=matched_rows)
         elif args.command == "rebuild-facility-nights":
@@ -150,7 +191,7 @@ def main() -> None:
                 conn.execute(
                     "SELECT rebuild_facility_nights(%s, %s)", (args.date_from, args.date_to)
                 )
-                rebuilt_rows = conn.execute(
+                rebuilt_row = conn.execute(
                     """
                     SELECT count(*)
                       FROM facility_night
@@ -158,7 +199,10 @@ def main() -> None:
                        AND night_date <  %s
                     """,
                     (args.date_from, args.date_to),
-                ).fetchone()[0]
+                ).fetchone()
+                if rebuilt_row is None:
+                    raise RuntimeError("facility_night count query returned no row")
+                rebuilt_rows = rebuilt_row[0]
                 conn.commit()
             log_event("success", args.command, **context, rebuilt_rows=rebuilt_rows)
         elif args.command == "coordinate-qa":
