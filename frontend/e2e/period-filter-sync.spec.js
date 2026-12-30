@@ -27,3 +27,30 @@ test("syncs corner and empty-view period filters to API as_of date", async ({ pa
   await expect(cornerDateInput).toHaveValue("2020-12-31");
   await expect(emptyViewDateInput).toHaveValue("2020-12-31");
 });
+
+test("ignores a slower response for a previously selected date", async ({ page }) => {
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  const input = page.locator('facility-map .map-container input[type="date"]');
+  await expect(input).toHaveValue("2020-12-31");
+
+  await page.locator("facility-map").evaluate(async (map) => {
+    const originalFetch = window.fetch;
+    let release;
+    const delayed = new Promise((resolve) => { release = resolve; });
+    window.fetch = async (url) => {
+      const date = new URL(url, location.href).searchParams.get("current_date");
+      if (date === "2020-01-01") await delayed;
+      return Response.json({ ...map.geojson, as_of: date });
+    };
+    try {
+      const first = map.loadFacilities("2020-01-01");
+      await map.loadFacilities("2020-02-01");
+      release();
+      await first;
+    } finally {
+      window.fetch = originalFetch;
+    }
+  });
+
+  await expect(input).toHaveValue("2020-02-01");
+});

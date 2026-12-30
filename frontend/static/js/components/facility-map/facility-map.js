@@ -40,6 +40,8 @@ const template = document.createElement("template");
 template.innerHTML = templateHtml;
 
 export class FacilityMap extends HTMLElement {
+  #requestId = 0;
+
   /** @type {MapLibreMap} */
   map;
 
@@ -178,15 +180,18 @@ export class FacilityMap extends HTMLElement {
     this.date = date;
     this.country = country;
 
+    const requestId = ++this.#requestId;
     let geojson;
     try {
       geojson = await fetchFacilities(date, country);
     } catch (err) {
+      if (requestId !== this.#requestId) return;
       console.error("failed to load facilities", err);
       this.mapEmptyView.show("error");
       return;
     }
 
+    if (requestId !== this.#requestId) return;
     this.geojson = geojson;
     if (!geojson.data_ready) {
       this.mapEmptyView.show("not-ready");
