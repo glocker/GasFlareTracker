@@ -54,3 +54,21 @@ test("ignores a slower response for a previously selected date", async ({ page }
 
   await expect(input).toHaveValue("2020-02-01");
 });
+
+test("keeps a newly selected date while its request is debounced", async ({ page }) => {
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  const input = page.locator('facility-map .map-container input[type="date"]');
+  await expect(input).toHaveValue("2020-12-31");
+
+  const displayed = await page.locator("facility-map").evaluate(async (map) => {
+    const previous = map.loadFacilities("2020-12-31");
+    const field = map.periodFilterControl.filter.input;
+    field.value = "2020-06-15";
+    field.dispatchEvent(new Event("change"));
+    await previous;
+    return field.value;
+  });
+
+  expect(displayed).toBe("2020-06-15");
+  await expect(input).toHaveValue("2020-12-31");
+});

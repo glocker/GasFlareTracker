@@ -8,6 +8,7 @@ import { debounce } from "#app/debounce.js";
 export class PeriodFilter {
   /** @type {HTMLInputElement} */
   input;
+  #pending = false;
 
   /**
    * @param {(currentDate: string | undefined) => void} handlerCallback - called
@@ -18,8 +19,12 @@ export class PeriodFilter {
     this.input.setAttribute("type", "date");
 
     // Wrap once here, not per-event - debounce needs one shared timer across calls
-    const debouncedHandler = debounce(handlerCallback, 1000);
+    const debouncedHandler = debounce((date) => {
+      this.#pending = false;
+      handlerCallback(date);
+    }, 1000);
     this.input.addEventListener("change", () => {
+      this.#pending = true;
       debouncedHandler(this.input.value || undefined);
     });
   }
@@ -29,6 +34,7 @@ export class PeriodFilter {
    * @param {string} currentDate - ISO date to display
    */
   setValue(currentDate) {
-    this.input.value = currentDate;
+    // A previous response can arrive before the new selection is sent.
+    if (!this.#pending) this.input.value = currentDate;
   }
 }
